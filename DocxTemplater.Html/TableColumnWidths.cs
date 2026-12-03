@@ -12,23 +12,25 @@ namespace DocxTemplater.Html
 
     /// <summary>
     /// The measured text of a table cell: its lines (paragraphs and line breaks), each a list of words,
-    /// plus the horizontal cell padding. Cells with the same measurement are equal, so the line counts of a column
-    /// only need computing once per distinct text.
+    /// plus the horizontal cell padding and the css <c>min-width</c> of its content. Cells with the same measurement
+    /// are equal, so the line counts of a column only need computing once per distinct text.
     /// </summary>
     internal sealed class CellText : IEquatable<CellText>
     {
         private readonly CellWord[][] m_lines;
         private readonly int m_hashCode;
 
-        public CellText(CellWord[][] lines, double padding, double longestWord, double longestLine, bool noWrap)
+        public CellText(CellWord[][] lines, double padding, double longestWord, double longestLine, bool noWrap, double minContentWidth = 0)
         {
             m_lines = lines;
             Padding = padding;
-            MinWidth = (noWrap ? longestLine : longestWord) + padding;
-            MaxWidth = longestLine + padding;
+            MinContentWidth = Math.Max(0, minContentWidth);
+            MinWidth = Math.Max(noWrap ? longestLine : longestWord, MinContentWidth) + padding;
+            MaxWidth = Math.Max(longestLine, MinContentWidth) + padding;
 
             var hash = new HashCode();
             hash.Add(padding);
+            hash.Add(MinContentWidth);
             foreach (var line in lines)
             {
                 hash.Add(line.Length);
@@ -43,12 +45,23 @@ namespace DocxTemplater.Html
         public double Padding { get; }
 
         /// <summary>
-        /// Width of the longest word (longest line for nowrap) including the padding.
+        /// The css <c>min-width</c> of the cell content in twips, without the padding (0 if none).
+        /// </summary>
+        public double MinContentWidth { get; }
+
+        /// <summary>
+        /// The narrowest width the cell may get including the padding: its <see cref="MinContentWidth"/>.
+        /// </summary>
+        public double FloorWidth => MinContentWidth + Padding;
+
+        /// <summary>
+        /// Width of the longest word (longest line for nowrap), at least the <see cref="MinContentWidth"/>, including the padding.
         /// </summary>
         public double MinWidth { get; }
 
         /// <summary>
-        /// Width of the longest line including the padding - the cell fits on one line from this width on.
+        /// Width of the longest line (at least the <see cref="MinContentWidth"/>) including the padding - the cell
+        /// fits on one line from this width on.
         /// </summary>
         public double MaxWidth { get; }
 
@@ -110,7 +123,7 @@ namespace DocxTemplater.Html
             {
                 return true;
             }
-            if (other == null || m_hashCode != other.m_hashCode || Padding != other.Padding || m_lines.Length != other.m_lines.Length)
+            if (other == null || m_hashCode != other.m_hashCode || Padding != other.Padding || MinContentWidth != other.MinContentWidth || m_lines.Length != other.m_lines.Length)
             {
                 return false;
             }
@@ -220,10 +233,11 @@ namespace DocxTemplater.Html
             m_pendingSpace = false;
         }
 
-        public CellText Build(double padding, bool noWrap)
+        /// <param name="minContentWidth">The css <c>min-width</c> of the content in twips, without the padding.</param>
+        public CellText Build(double padding, bool noWrap, double minContentWidth = 0)
         {
             EndLine();
-            return new CellText(m_lines.ToArray(), padding, m_longestWord, m_longestLine, noWrap);
+            return new CellText(m_lines.ToArray(), padding, m_longestWord, m_longestLine, noWrap, minContentWidth);
         }
     }
 
@@ -237,7 +251,8 @@ namespace DocxTemplater.Html
     /// loses a line after a large widening). Once no widening saves a row line, it widens what saves the most cell
     /// lines (e.g. a number that is broken next to a higher text cell), and finally shares the rest by how far each
     /// column is from fitting its content on one line.
-    /// The columns start at their longest word if all of them fit, otherwise at their cell margins. Equal widths are
+    /// The columns start at their longest word if all of them fit, otherwise at their cell margins (or their css
+    /// min-width, if all of those fit). Equal widths are
     /// much worse for tables mixing one text column with many short numeric columns that do not fit unbroken.
     /// </remarks>
     internal static class ColumnWidthOptimizer
@@ -282,6 +297,12 @@ namespace DocxTemplater.Html
             }
 
             var width = texts.Select(x => (int)Math.Ceiling(x.Count > 0 ? x.Max(t => t.Padding) : 0) + MinTextWidthTwips).ToArray();
+            // a css min-width is a floor the columns never go below, as long as the floors fit
+            var floor = texts.Select((x, c) => Math.Max(width[c], (int)Math.Ceiling(x.Count > 0 ? x.Max(t => t.FloorWidth) : 0))).ToArray();
+            if (floor.Sum() <= space)
+            {
+                width = floor;
+            }
             // if every word fits, no word is broken: e.g. a single row with a long text would otherwise break the
             // numbers next to it into one character per line, as that does not make the row any higher
             var longestWord = texts.Select((x, c) => Math.Max(width[c], (int)Math.Ceiling(x.Count > 0 ? x.Max(t => t.MinWidth) : 0))).ToArray();

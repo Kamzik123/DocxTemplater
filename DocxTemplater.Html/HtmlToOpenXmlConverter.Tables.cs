@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using AngleSharp.Dom;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -374,7 +375,14 @@ namespace DocxTemplater.Html
             // 2. single-column cells, first row first (like browsers, explicit <col> widths win)
             foreach (var slot in layout.SelectMany(x => x).Where(x => x.Cell != null && x.ColumnSpan == 1))
             {
-                SetColumn(slot.Column, GetWidth(slot.Cell));
+                var cellWidth = GetWidth(slot.Cell);
+                // a larger min-width raises an absolute width (width: 20px; min-width: 40px gives 40px)
+                if (CssParser.ParsePercentage(cellWidth) == null && CssParser.ParseLengthToTwips(cellWidth) is { } cellTwips
+                    && GetMinWidth(GetCss(slot.Cell)) is { } cellMinWidth && cellMinWidth > cellTwips)
+                {
+                    cellWidth = (cellMinWidth / 20.0).ToString(CultureInfo.InvariantCulture) + "pt";
+                }
+                SetColumn(slot.Column, cellWidth);
             }
 
             var htmlFixedLayout = css.TryGetValue("table-layout", out var tableLayout) && tableLayout.Trim().Equals("fixed", StringComparison.OrdinalIgnoreCase);
@@ -675,6 +683,8 @@ namespace DocxTemplater.Html
             var noWrap = cell.HasAttribute("nowrap")
                          || (css.TryGetValue("white-space", out var whiteSpace) && whiteSpace.Trim().ToLowerInvariant() is "nowrap" or "pre");
             var text = new CellTextBuilder();
+            // the css min-width of the cell and of the blocks in it (content-box: the block's own padding comes on top)
+            var minContentWidth = (double)(GetMinWidth(css) ?? 0);
 
             void AddText(string data, double fontSize, bool bold)
             {
@@ -738,6 +748,11 @@ namespace DocxTemplater.Html
                         if (isBlock)
                         {
                             text.EndLine();
+                            if (GetMinWidth(elementCss) is { } blockMinWidth)
+                            {
+                                var blockPadding = CssBoxParser.ParsePadding(elementCss);
+                                minContentWidth = Math.Max(minContentWidth, blockMinWidth + (blockPadding[1] ?? 0) + (blockPadding[3] ?? 0));
+                            }
                         }
                         Walk(element, childSize, childBold);
                         if (isBlock)
@@ -752,7 +767,15 @@ namespace DocxTemplater.Html
             var isHeaderCell = cell.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase);
             Walk(cell, fontSize, IsBold(css, rowBold || isHeaderCell));
 
-            return text.Build(GetHorizontalPadding(CssBoxParser.ParsePadding(css), tableCellPadding), noWrap);
+            return text.Build(GetHorizontalPadding(CssBoxParser.ParsePadding(css), tableCellPadding), noWrap, minContentWidth);
+        }
+
+        /// <summary>
+        /// The css <c>min-width</c> in twips, or null if there is none or it is a percentage.
+        /// </summary>
+        private static int? GetMinWidth(Dictionary<string, string> css)
+        {
+            return css.TryGetValue("min-width", out var minWidth) && CssParser.ParseLengthToTwips(minWidth) is { } twips && twips > 0 ? twips : null;
         }
 
         /// <summary>

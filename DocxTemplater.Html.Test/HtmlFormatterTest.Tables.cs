@@ -413,5 +413,61 @@ namespace DocxTemplater.Html.Test
             Assert.That(style.StyleRunProperties.FontSize.Val.Value, Is.EqualTo("20"));
             Assert.That(paragraphs[0].Elements<Run>().Single().RunProperties, Is.Null);
         }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CellMinWidthIsALowerBound(bool autoFit)
+        {
+            var table = RenderTable("<table><tr><td style=\"min-width:40px; padding-right:10px\">X</td><td>7.000 (m)</td></tr></table>",
+                configuration: autoFit ? AutoFit : null);
+
+            Assert.That(GridWidths(table)[0], Is.GreaterThanOrEqualTo((40 * 15) + 150), "min-width plus the padding (content-box)");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MinWidthOfABlockInACellIsALowerBound(bool autoFit)
+        {
+            var html = """
+                       <table style="border-width: 0px;">
+                       <tr><td><div style="min-width:40px; padding-right: 10px">X</div></td><td>7.000 (m)</td></tr>
+                       <tr><td><div style="min-width:40px; padding-right: 10px">Y</div></td><td>20.500 (m)</td></tr>
+                       <tr><td><div style="min-width:40px; padding-right: 10px">Z</div></td><td>-0.475 (m)</td></tr>
+                       </table>
+                       """;
+            var table = RenderTable(html, configuration: autoFit ? AutoFit : null);
+
+            Assert.That(GridWidths(table)[0], Is.GreaterThanOrEqualTo((40 * 15) + 150 + (2 * 108)), "the block's min-width and padding plus the cell margins");
+        }
+
+        [Test]
+        public void CellMinWidthIsKeptWhenTheTableWraps()
+        {
+            var longText = string.Join(" ", Enumerable.Repeat("long words", 60));
+            var table = RenderTable($"<table><tr><td style=\"min-width:80px\">X</td><td>{longText}</td></tr></table>");
+
+            var grid = GridWidths(table);
+            Assert.That(grid[0], Is.GreaterThanOrEqualTo(80 * 15), "the long text does not take the space below the min-width");
+            Assert.That(grid.Sum(), Is.LessThanOrEqualTo(9400));
+        }
+
+        [Test]
+        public void CellMinWidthRaisesASmallerWidth()
+        {
+            const string html = "<table><tr><td style=\"width:20px; min-width:40px\">X</td><td style=\"width:100px\">Y</td></tr></table>";
+
+            Assert.That(GridWidths(RenderTable(html, configuration: AutoFit))[0], Is.EqualTo(40 * 15), "the html width is raised to the min-width");
+            Assert.That(GridWidths(RenderTable(html))[0], Is.EqualTo((40 * 15) + (2 * 108)), "fixed layout: the min-width plus the cell margins");
+        }
+
+        [Test]
+        public void CellsWithDifferentMinWidthsAreNotEqual()
+        {
+            var a = new CellTextBuilder().Build(100, false, 0);
+            var b = new CellTextBuilder().Build(100, false, 600);
+            Assert.That(a, Is.Not.EqualTo(b));
+            Assert.That(b.MinWidth, Is.EqualTo(700));
+            Assert.That(b.MaxWidth, Is.EqualTo(700));
+        }
     }
 }
