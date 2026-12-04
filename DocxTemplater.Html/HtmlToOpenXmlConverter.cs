@@ -203,7 +203,7 @@ namespace DocxTemplater.Html
                     WriteBreak();
                     break;
                 case "hr":
-                    WriteHorizontalRule();
+                    WriteHorizontalRule(css);
                     break;
                 case "img":
                     WriteImage(element, css);
@@ -898,6 +898,10 @@ namespace DocxTemplater.Html
             {
                 properties.VerticalTextAlignment = new VerticalTextAlignment { Val = format.VerticalPosition.Value };
             }
+            if (format.PositionHalfPoints.HasValue)
+            {
+                properties.Position = new Position { Val = format.PositionHalfPoints.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+            }
 
             return properties.HasChildren ? properties : null;
         }
@@ -1355,12 +1359,93 @@ namespace DocxTemplater.Html
 
         #region Horizontal rule
 
-        private void WriteHorizontalRule()
+        /// <summary>
+        /// An as small as possible paragraph (1pt line, like <see cref="CreateTableSeparator"/>) with a bottom border.
+        /// The gaps above and below come from the margins of the &lt;hr&gt; (browser default 0.5em) - not from the
+        /// font of the template.
+        /// </summary>
+        private void WriteHorizontalRule(Dictionary<string, string> css)
         {
             FinishParagraph();
-            var paragraph = new Paragraph(new ParagraphProperties(
-                new ParagraphBorders(new BottomBorder { Val = BorderValues.Single, Size = 6, Space = 1, Color = "auto" })));
-            m_container.AppendChild(paragraph);
+
+            var fontSizePt = CurrentRunFormat.FontSizePt ?? TemplateFontSize;
+            var defaultMargin = (int)Math.Round(fontSizePt * 0.5 * 20);
+            var (marginTop, marginBottom) = ParseVerticalMargins(css, fontSizePt);
+
+            var properties = new ParagraphProperties
+            {
+                ContextualSpacing = new ContextualSpacing { Val = false },
+                SpacingBetweenLines = new SpacingBetweenLines
+                {
+                    Before = Math.Max(0, marginTop ?? defaultMargin).ToString(),
+                    After = Math.Max(0, marginBottom ?? defaultMargin).ToString(),
+                    Line = "20",
+                    LineRule = LineSpacingRuleValues.Exact
+                },
+                ParagraphMarkRunProperties = new ParagraphMarkRunProperties(new FontSize { Val = "2" }, new FontSizeComplexScript { Val = "2" })
+            };
+            if (GetHorizontalRuleBorder(css) is { } border)
+            {
+                properties.ParagraphBorders = new ParagraphBorders(new BottomBorder { Val = border.Style, Size = border.Size, Space = 1, Color = border.Color });
+            }
+            m_container.AppendChild(new Paragraph(properties));
+        }
+
+        /// <summary>
+        /// <c>margin</c> / <c>margin-top</c> / <c>margin-bottom</c> in twips, null = not specified (or not a length, e.g. auto or %).
+        /// </summary>
+        private static (int? Top, int? Bottom) ParseVerticalMargins(Dictionary<string, string> css, double fontSizePt)
+        {
+            int? top = null;
+            int? bottom = null;
+            if (css.TryGetValue("margin", out var margin))
+            {
+                var sides = CssBoxParser.ExpandSides(margin);
+                top = CssParser.ParseLengthToTwips(sides[0], fontSizePt);
+                bottom = CssParser.ParseLengthToTwips(sides[2], fontSizePt);
+            }
+            if (css.TryGetValue("margin-top", out var marginTop))
+            {
+                top = CssParser.ParseLengthToTwips(marginTop, fontSizePt);
+            }
+            if (css.TryGetValue("margin-bottom", out var marginBottom))
+            {
+                bottom = CssParser.ParseLengthToTwips(marginBottom, fontSizePt);
+            }
+            return (top, bottom);
+        }
+
+        /// <summary>
+        /// The line of an &lt;hr&gt;: its top or bottom border from the css, a filled rule (<c>border: none; height: 2px;
+        /// background-color: ...</c>) or the default thin line. Null when the css removes the border and there is no fill.
+        /// </summary>
+        private static CssBorder GetHorizontalRuleBorder(Dictionary<string, string> css)
+        {
+            var color = css.TryGetValue("color", out var colorValue) ? CssParser.ParseColor(colorValue) : null;
+            if (css.Count == 0)
+            {
+                return new CssBorder(BorderValues.Single, 6, "auto");
+            }
+
+            var borders = CssBoxParser.ParseBorders(css);
+            var line = new[] { borders.Top, borders.Bottom }.FirstOrDefault(x => x is { IsNone: false });
+            if (line != null)
+            {
+                return line.Color == "auto" && color != null ? line with { Color = color } : line;
+            }
+
+            var fill = (css.TryGetValue("background-color", out var background) || css.TryGetValue("background", out background)
+                ? CssParser.ParseColor(background)
+                : null) ?? color;
+            var removed = borders.Top?.IsNone == true && borders.Bottom?.IsNone == true;
+            if (removed && fill == null)
+            {
+                return null;
+            }
+
+            var heightPx = css.TryGetValue("height", out var height) ? CssParser.ParseLengthToPixels(height) : null;
+            var size = removed && heightPx is > 0 ? CssBorder.ToEighthPoints(heightPx.Value) : 6U;
+            return new CssBorder(BorderValues.Single, size, fill ?? "auto");
         }
 
         #endregion
@@ -1418,8 +1503,36 @@ namespace DocxTemplater.Html
             var propertyId = Math.Max(maxPropertyId + 1, m_nextDrawingId);
             m_nextDrawingId = propertyId + 1;
 
-            AppendRun(CreateDrawing(imageInfo, propertyId, cx, cy, alt));
+            var position = GetImagePosition(css.TryGetValue("vertical-align", out var verticalAlign) ? verticalAlign : element.GetAttribute("align"), cy);
+            m_runFormats.Push(CurrentRunFormat with { PositionHalfPoints = position });
+            try
+            {
+                AppendRun(CreateDrawing(imageInfo, propertyId, cx, cy, alt));
+            }
+            finally
+            {
+                m_runFormats.Pop();
+            }
             m_lastCharWasSpace = false;
+        }
+
+        /// <summary>
+        /// Word has no vertical alignment for inline pictures - they sit on the baseline. <c>vertical-align: middle</c>
+        /// and <c>top</c> (or the legacy <c>align</c> attribute) lower the run instead (<c>w:position</c>, in half-points).
+        /// </summary>
+        private int? GetImagePosition(string verticalAlign, long cy)
+        {
+            var imageHeightPt = cy / 12700.0;
+            var fontSizePt = CurrentRunFormat.FontSizePt ?? TemplateFontSize;
+            var lowerPt = verticalAlign?.Trim().ToLowerInvariant() switch
+            {
+                // the middle of the image on the middle of the lowercase letters (x-height ~ 0.5em)
+                "middle" or "absmiddle" => (imageHeightPt - fontSizePt * 0.5) / 2,
+                "top" or "text-top" or "texttop" => imageHeightPt - fontSizePt,
+                _ => 0
+            };
+            var halfPoints = (int)Math.Round(lowerPt * 2);
+            return halfPoints > 0 ? -halfPoints : null;
         }
 
         private static byte[] TryReadDataUri(string src)
@@ -1503,6 +1616,11 @@ namespace DocxTemplater.Html
             public string Font { get; init; }
             public double? FontSizePt { get; init; }
             public string RunStyleId { get; init; }
+
+            /// <summary>
+            /// Raises (positive) or lowers (negative) the run, in half-points. Only used for inline images.
+            /// </summary>
+            public int? PositionHalfPoints { get; init; }
         }
 
         private sealed record BlockFormat

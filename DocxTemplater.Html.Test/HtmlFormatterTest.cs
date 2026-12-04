@@ -325,6 +325,51 @@ namespace DocxTemplater.Html.Test
         }
 
         [Test]
+        public void InlineImageVerticalAlign()
+        {
+            var image = $"src=\"data:image/png;base64,{PngBase64}\" width=\"26\" height=\"26\"";
+            var html = $"<p><img {image} style=\"vertical-align: middle\"> middle</p><p><img {image} style=\"vertical-align: top\"> top</p>" +
+                       $"<p><img {image} align=\"absmiddle\"> legacy</p><p><img {image}> baseline</p><p><img {image} style=\"vertical-align: middle; width: 4px; height: 4px\"> small</p>";
+            var body = Render("{{ds}:html}", html, registerImages: true);
+
+            var positions = body.Descendants<Drawing>()
+                .Select(d => ((Run)d.Parent).RunProperties?.Position?.Val?.Value)
+                .ToList();
+            // 26px = 19.5pt, template font 11pt: middle lowers by (19.5 - 5.5) / 2 = 7pt, top by 19.5 - 11 = 8.5pt
+            string[] expected = ["-14", "-17", "-14", null, null];
+            Assert.That(positions, Is.EqualTo(expected));
+            Assert.That(body.Descendants<Text>().All(t => ((Run)t.Parent).RunProperties?.Position == null), "the text is not moved");
+        }
+
+        [Test]
+        public void HorizontalRuleSpacing()
+        {
+            var html = "<hr><p>text</p><hr style=\"margin: 12pt 0 1em\"><hr style=\"margin-top: 0\">" +
+                       "<hr style=\"border: none; border-top: 2px dashed red\"><hr style=\"border: none; height: 2px; background-color: #333\"><hr style=\"border: 0\">";
+            var body = Render("{{ds}:html}", html);
+
+            var rules = body.Elements<Paragraph>().Where(p => p.ParagraphProperties?.SpacingBetweenLines?.LineRule?.Value == LineSpacingRuleValues.Exact).ToList();
+            Assert.That(rules, Has.Count.EqualTo(6));
+            var spacing = rules.Select(p => p.ParagraphProperties.SpacingBetweenLines).ToList();
+            // default 0.5em of the 11pt template font = 5.5pt = 110 twips
+            (string, string)[] expected = [("110", "110"), ("240", "220"), ("0", "110"), ("110", "110"), ("110", "110"), ("110", "110")];
+            Assert.That(spacing.Select(s => (s.Before.Value, s.After.Value)), Is.EqualTo(expected));
+            Assert.That(rules.All(p => p.ParagraphProperties.ContextualSpacing?.Val?.Value == false));
+            Assert.That(rules[0].ParagraphProperties.ParagraphMarkRunProperties.GetFirstChild<FontSize>().Val.Value, Is.EqualTo("2"), "the rule paragraph does not depend on the template font");
+
+            var borders = rules.Select(p => p.ParagraphProperties.ParagraphBorders?.BottomBorder).ToList();
+            Assert.That(borders[0].Val.Value, Is.EqualTo(BorderValues.Single));
+            Assert.That(borders[0].Size.Value, Is.EqualTo(6U));
+            Assert.That(borders[0].Color.Value, Is.EqualTo("auto"));
+            Assert.That(borders[3].Val.Value, Is.EqualTo(BorderValues.Dashed));
+            Assert.That(borders[3].Size.Value, Is.EqualTo(12U));
+            Assert.That(borders[3].Color.Value, Is.EqualTo("FF0000"));
+            Assert.That(borders[4].Size.Value, Is.EqualTo(12U), "a filled rule uses its height");
+            Assert.That(borders[4].Color.Value, Is.EqualTo("333333"));
+            Assert.That(borders[5], Is.Null, "border: 0 without a fill hides the line");
+        }
+
+        [Test]
         public void PlaceholdersInsideHtmlAreReplaced()
         {
             var body = Render("{{ds.Text}:html}", new { Text = "<p>Hello <b>{{ds.Name}}</b></p>", Name = "World" });

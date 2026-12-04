@@ -157,7 +157,10 @@ namespace DocxTemplater.Html
             OpenXmlElement last = targetParagraph;
             var lastIsPlain = true;
             var index = 0;
-            if (elements.Count > 0 && elements[0] is Paragraph first && (!hasContentBefore || IsPlain(first)))
+            // an empty paragraph with own formatting (e.g. a horizontal rule) stays a paragraph of its own: merged into
+            // the placeholder paragraph it would be removed together with the placeholder
+            if (elements.Count > 0 && elements[0] is Paragraph first && (!hasContentBefore || IsPlain(first))
+                && (IsPlain(first) || first.ChildElements.Any(x => x is not ParagraphProperties)))
             {
                 if (!IsPlain(first))
                 {

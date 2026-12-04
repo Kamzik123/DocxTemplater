@@ -180,6 +180,15 @@ namespace DocxTemplater.Html
             return points.HasValue ? (int)Math.Round(points.Value * 20) : null;
         }
 
+        /// <summary>
+        /// Converts a CSS length to twips, with <c>em</c> relative to <paramref name="fontSizePt"/>.
+        /// </summary>
+        public static int? ParseLengthToTwips(string value, double fontSizePt)
+        {
+            var points = ParseLengthToPoints(value, fontSizePt);
+            return points.HasValue ? (int)Math.Round(points.Value * 20) : null;
+        }
+
         public static double? ParseLengthToPixels(string value)
         {
             var points = ParseLengthToPoints(value, DefaultFontSizePt);
